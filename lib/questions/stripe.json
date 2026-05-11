@@ -1,0 +1,210 @@
+[
+  {
+    "id": "stripe-001",
+    "title": "Idempotent payment processor",
+    "prompt": "Design and implement a function `processPayment(request)` for a merchant integration. The request includes `merchant_id`, `customer_id`, `amount`, `currency`, `payment_method_id`, and an `idempotency_key`. The function calls an external payment provider to create a charge and returns a stable response to the merchant. Duplicate client requests are common because clients retry on network failures. The provider may succeed, fail, or time out. Describe the API contract, persisted state, retry behavior, and the core implementation.",
+    "rubric": {
+      "must_have": [
+        "requires and persists idempotency keys per merchant or account scope",
+        "returns the same result for exact duplicate requests with the same idempotency key",
+        "detects same idempotency key reused with different parameters",
+        "persists a payment attempt record before or atomically with the external provider call",
+        "handles provider timeout as unknown rather than automatically failed",
+        "prevents concurrent duplicate charges for the same idempotency key",
+        "uses integer minor units for money and validates currency-specific constraints",
+        "defines clear payment states and response semantics"
+      ],
+      "nice_to_have": [
+        "reconciliation job for unknown provider outcomes",
+        "provider request identifiers or metadata linking internal payment IDs",
+        "structured logs without sensitive payment details",
+        "metrics for duplicate rate, timeout rate, provider errors, and unknown states",
+        "tests for duplicate requests, mismatched parameters, timeout, and concurrent calls",
+        "explains tradeoffs between synchronous response and asynchronous confirmation"
+      ],
+      "red_flags": [
+        "retries provider calls blindly after timeout",
+        "stores only the idempotency key without checking request parameters",
+        "uses floating point for money",
+        "does not persist state before making side effects",
+        "ignores concurrent requests",
+        "treats timeout as definitive failure",
+        "returns inconsistent responses for duplicate requests"
+      ]
+    },
+    "common_followups": [
+      "What if the provider times out after charging the card but before returning a response?",
+      "What if two requests with the same idempotency key arrive at the same time on different workers?",
+      "What if the same idempotency key is reused with a different amount?",
+      "What would you log and alert on for this flow?",
+      "How would you test this without using the real payment provider?",
+      "How would this change at 10k requests per second?"
+    ]
+  },
+  {
+    "id": "stripe-002",
+    "title": "Webhook event ingestion with retries and ordering gaps",
+    "prompt": "Build a webhook ingestion endpoint for a SaaS platform receiving payment events from an external processor. Events include `event_id`, `event_type`, `created_at`, and a nested object such as an invoice or payment. The processor retries delivery until your endpoint returns success, may send duplicate events, and does not guarantee ordering. Design the endpoint behavior, persistence model, event processing strategy, and failure handling.",
+    "rubric": {
+      "must_have": [
+        "verifies webhook authenticity before trusting payload contents",
+        "deduplicates by stable event_id",
+        "persists raw event payload and processing status before acknowledging or before asynchronous processing",
+        "handles out-of-order events without corrupting local state",
+        "makes downstream side effects idempotent",
+        "separates HTTP acknowledgement from durable processing where appropriate",
+        "defines retry behavior for transient processing failures",
+        "handles malformed payloads and unsupported event types explicitly"
+      ],
+      "nice_to_have": [
+        "dead-letter queue or failed_event table for repeated processing failures",
+        "event replay tooling for backfills and bug fixes",
+        "per-object versioning or fetch-latest strategy for ordering gaps",
+        "metrics for delivery duplicates, processing lag, failure rate, and dead-letter volume",
+        "structured audit trail for state changes caused by events",
+        "signature timestamp tolerance to reduce replay risk"
+      ],
+      "red_flags": [
+        "assumes webhooks arrive exactly once",
+        "updates business state before verifying authenticity",
+        "uses event created_at ordering as the only correctness mechanism",
+        "acknowledges success before any durable record exists",
+        "performs non-idempotent downstream side effects directly in the request without safeguards",
+        "drops malformed or unknown events silently"
+      ]
+    },
+    "common_followups": [
+      "What if `invoice.paid` arrives before `invoice.created`?",
+      "What if the same webhook is delivered 20 times?",
+      "When should the endpoint return 2xx versus 5xx?",
+      "How would you safely replay a week of events after fixing a bug?",
+      "What would you store from the raw webhook payload?",
+      "How would you detect that webhook processing is falling behind?"
+    ]
+  },
+  {
+    "id": "stripe-003",
+    "title": "Usage-based billing aggregator",
+    "prompt": "Design and implement a usage ingestion API for a product that bills customers by monthly usage. Clients call `recordUsage(customer_id, meter_name, quantity, timestamp, idempotency_key)`. Calls may be delayed, duplicated, or arrive out of order. At invoice time, the system needs an accurate total per customer and meter for the billing period. Describe validation, storage, deduplication, aggregation, and correction behavior.",
+    "rubric": {
+      "must_have": [
+        "deduplicates usage submissions using idempotency key scoped to customer or account",
+        "validates customer, meter, quantity, timestamp, and billing period boundaries",
+        "stores immutable usage events or an audit trail rather than only mutable counters",
+        "handles late-arriving usage according to a clearly defined cutoff or adjustment policy",
+        "avoids double counting when duplicate or retried submissions arrive",
+        "uses integer quantities or decimal-safe types as appropriate",
+        "defines how invoice totals are computed reproducibly",
+        "handles concurrent ingestion safely"
+      ],
+      "nice_to_have": [
+        "pre-aggregation for fast reads with source events for reconciliation",
+        "correction or negative adjustment events instead of destructive edits",
+        "metrics for rejected events, duplicate events, late usage, and aggregation lag",
+        "backfill/recompute job for invoice totals",
+        "clear API errors for invalid timestamps or unknown meters",
+        "tests around month boundaries and daylight saving/timezone assumptions"
+      ],
+      "red_flags": [
+        "increments a counter without storing event identity",
+        "ignores late or out-of-order events",
+        "does not define billing period timezone or cutoff",
+        "allows duplicates to inflate invoices",
+        "uses floats for billable quantities where exactness matters",
+        "mutates finalized invoices without audit trail",
+        "cannot explain reconciliation between events and invoice totals"
+      ]
+    },
+    "common_followups": [
+      "What if a client retries the same usage event after a network timeout?",
+      "What if usage for March arrives after the March invoice is finalized?",
+      "How do you prove the invoice total matches the ingested events?",
+      "Would you store raw events, counters, or both? Why?",
+      "What happens if two workers ingest the same event concurrently?",
+      "How would you handle a customer disputing the usage total?"
+    ]
+  },
+  {
+    "id": "stripe-004",
+    "title": "Rate-limited payout scheduler",
+    "prompt": "Design a payout scheduler for merchants. Each merchant may request payouts to their bank account, but an external banking provider enforces rate limits and sometimes returns transient failures. A payout request includes `merchant_id`, `amount`, `currency`, `bank_account_id`, and `idempotency_key`. The system must avoid duplicate payouts, respect provider rate limits, and surface a clear status to the merchant. Describe the data model, scheduling algorithm, retry policy, and status API.",
+    "rubric": {
+      "must_have": [
+        "uses idempotency to prevent duplicate payout creation",
+        "persists payout state before dispatching external side effects",
+        "models explicit states such as queued, processing, sent, failed, canceled, and unknown",
+        "distinguishes transient provider errors from permanent validation failures",
+        "respects provider rate limits with queued work or token-bucket style throttling",
+        "handles provider timeout as ambiguous until reconciled",
+        "prevents concurrent workers from dispatching the same payout twice",
+        "validates bank account, amount, currency, and merchant eligibility"
+      ],
+      "nice_to_have": [
+        "per-merchant and global rate limiting",
+        "exponential backoff with jitter and max retry budget",
+        "reconciliation against provider payout IDs",
+        "merchant-visible status endpoint with stable states",
+        "operational metrics for queue depth, retry count, provider rate-limit responses, and payout latency",
+        "manual review path for high-risk or repeatedly ambiguous payouts"
+      ],
+      "red_flags": [
+        "fires payouts directly from the request path without durable state",
+        "blindly retries unknown outcomes",
+        "does not lock or claim queued work atomically",
+        "ignores provider rate limits",
+        "does not define what merchants see while a payout is pending or unknown",
+        "mixes permanent validation failures with retryable failures"
+      ]
+    },
+    "common_followups": [
+      "What if the provider returns HTTP 429 for several minutes?",
+      "What if a worker crashes after sending the payout but before updating your database?",
+      "How do you ensure two workers do not process the same queued payout?",
+      "What should the merchant see while the payout status is unknown?",
+      "How would you reconcile your payout records with the banking provider?",
+      "What metrics would page the on-call engineer?"
+    ]
+  },
+  {
+    "id": "stripe-005",
+    "title": "Currency conversion quote and charge flow",
+    "prompt": "Build an API flow for charging a customer in one currency while settling funds to a merchant in another currency. The system first creates a quote with an exchange rate and expiration time, then later confirms the charge using that quote. Requests may be retried, quotes may expire, and exchange rates can change. Design the quote API, confirm API, persistence model, validation rules, and failure behavior.",
+    "rubric": {
+      "must_have": [
+        "represents money in integer minor units or decimal-safe values with currency metadata",
+        "stores quote rate, source amount, destination amount, currency pair, expiration, and quote status",
+        "validates that confirmation uses an unexpired quote matching the intended merchant/customer/payment details",
+        "uses idempotency for quote creation and charge confirmation",
+        "does not silently apply a new exchange rate during confirmation",
+        "handles expired quotes with a clear error or re-quote path",
+        "prevents double confirmation of the same quote or duplicate charges",
+        "defines rounding behavior explicitly"
+      ],
+      "nice_to_have": [
+        "rate source attribution and auditability",
+        "separate authorization and capture states if relevant",
+        "quote reservation or risk controls for volatile currencies",
+        "metrics for quote creation, expiration, confirmation rate, and mismatch errors",
+        "tests for rounding, expiration, duplicate confirmation, and changed rates",
+        "clear distinction between customer-facing and merchant-facing amounts"
+      ],
+      "red_flags": [
+        "uses floating point arithmetic for currency conversion",
+        "recomputes the exchange rate at confirmation without telling the caller",
+        "allows expired quotes to be confirmed",
+        "does not bind quotes to the merchant/customer/payment context",
+        "does not make confirmation idempotent",
+        "ignores rounding and currency decimal differences",
+        "cannot explain what happens if confirmation times out"
+      ]
+    },
+    "common_followups": [
+      "What if the quote expires one second before the confirm request arrives?",
+      "What if the client retries confirm after a timeout?",
+      "How do you round JPY to USD or currencies with different minor units?",
+      "What fields must be bound to the quote to prevent misuse?",
+      "What would you log for audit without leaking sensitive information?",
+      "How would you test rate changes and duplicate confirmation?"
+    ]
+  }
+]
